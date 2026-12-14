@@ -141,6 +141,31 @@ void testCleanUp()
     Capture::cleanUp (dir.directory, oldKept);
     check (! old.exists() && oldKept.exists() && fresh.exists(), "captures older than a week are deleted, except the kept one");
 }
+
+// Beyond 2 GB the oldest captures go first, but never the kept one. The files
+// are sparse: truncate() sets their size without writing it.
+void testCleanUpBySize()
+{
+    CaptureDirectory dir;
+    dir.directory.createDirectory();
+    const auto now = juce::Time::getCurrentTime();
+    std::vector<juce::File> files;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto f = dir.directory.getChildFile ("capture" + juce::String (i) + ".flac");
+        {
+            juce::FileOutputStream out (f);
+            out.setPosition ((juce::int64) 800 * 1024 * 1024);
+            out.truncate();
+        }
+        f.setLastModificationTime (now - juce::RelativeTime::hours (3 - i));
+        files.push_back (f);
+    }
+
+    Capture::cleanUp (dir.directory, files[0]);
+    check (files[0].exists() && ! files[1].exists() && files[2].exists(),
+           "beyond 2 GB the oldest capture is deleted, except the kept one");
+}
 } // namespace
 
 void testCapture()
@@ -150,4 +175,5 @@ void testCapture()
     testNothingWithoutSwitch();
     testIdleTimeout();
     testCleanUp();
+    testCleanUpBySize();
 }

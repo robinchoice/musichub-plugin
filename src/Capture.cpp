@@ -127,31 +127,36 @@ void Capture::cleanUp (const juce::File& dir, const juce::File& keep)
     auto files = dir.findChildFiles (juce::File::findFiles, false, "*.flac");
     const auto cutoff = juce::Time::getCurrentTime() - maxAge;
 
-    std::vector<juce::File> left;
+    // Each file's time and size read once, not on every comparison of the sort
+    struct Entry
+    {
+        juce::File file;
+        juce::Time modified;
+        juce::int64 size;
+    };
+    std::vector<Entry> left;
     for (const auto& f : files)
     {
-        if (f != keep && f.getLastModificationTime() < cutoff)
+        const auto modified = f.getLastModificationTime();
+        if (f != keep && modified < cutoff)
             f.deleteFile();
         else
-            left.push_back (f);
+            left.push_back ({ f, modified, f.getSize() });
     }
 
-    std::sort (left.begin(), left.end(), [] (const auto& a, const auto& b)
-    {
-        return a.getLastModificationTime() < b.getLastModificationTime();
-    });
+    std::sort (left.begin(), left.end(), [] (const auto& a, const auto& b) { return a.modified < b.modified; });
 
     juce::int64 total = 0;
-    for (const auto& f : left)
-        total += f.getSize();
+    for (const auto& e : left)
+        total += e.size;
 
-    for (const auto& f : left)
+    for (const auto& e : left)
     {
         if (total <= maxDirectoryBytes)
             break;
-        if (f == keep)
+        if (e.file == keep)
             continue;
-        total -= f.getSize();
-        f.deleteFile();
+        total -= e.size;
+        e.file.deleteFile();
     }
 }
