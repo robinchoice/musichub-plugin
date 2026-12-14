@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <vector>
 
 // ITU-R BS.1770-4 / EBU R128 loudness: K-weighting, 400 ms blocks every 100 ms,
@@ -48,10 +49,10 @@ private:
 
     void doReset();
 
-    // Runs read (hopCount) again until no reset overwrote the hops it read
+    // Runs read (resets, hopCount) again until no reset overwrote the hops it read
     template <typename Read>
     double readConsistent (Read&& read) const;
-    double integratedOver (int count) const;
+    double integratedOver (unsigned resetCount, int count) const;
     double hop (int index) const { return hops[(size_t) index].load (std::memory_order_relaxed); }
 
     Biquad shelf, highpass;
@@ -67,4 +68,17 @@ private:
     std::atomic<int> hopCount { 0 };
     std::atomic<unsigned> resets { 0 };
     std::atomic<bool> resetRequested { false };
+
+    // Readers' copy of the gating blocks of the hops read so far. Hops don't
+    // change until the next reset, so each integratedLufs() call only adds
+    // blocks for the new ones instead of starting again from hop 0.
+    struct Blocks
+    {
+        unsigned resets = 0;
+        int hops = 0;
+        double window = 0.0, sum = 0.0;   // running block window, sum of `meanSquares`
+        std::vector<double> meanSquares, loudness;
+    };
+    mutable std::mutex blocksLock;
+    mutable Blocks blocks;
 };

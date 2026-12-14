@@ -70,6 +70,46 @@ static void testConcurrentReset()
     check (valid, "readings stay valid while the meter resets");
 }
 
+// integratedLufs() carries its gating blocks from call to call. Every reading,
+// also after a reset, must equal a fresh measurement of the same audio.
+static void testIncrementalReads()
+{
+    const double sampleRate = 8000.0;
+    juce::AudioBuffer<float> signal (2, (int) sampleRate * 30);
+    juce::Random random (7);
+    for (int i = 0; i < signal.getNumSamples(); ++i)
+    {
+        const int section = (i / 3000) % 5;   // silent, quiet and loud passages for both gates
+        const float gain = section == 0 ? 0.0f : section == 1 ? 0.002f : section == 2 ? 0.05f : 0.3f;
+        signal.setSample (0, i, gain * (random.nextFloat() * 2.0f - 1.0f));
+        signal.setSample (1, i, gain * (random.nextFloat() * 2.0f - 1.0f));
+    }
+
+    auto measurePart = [&] (int start, int end)
+    {
+        juce::AudioBuffer<float> part (signal.getArrayOfWritePointers(), 2, start, end - start);
+        return LoudnessMeter::measure (part, sampleRate);
+    };
+
+    LoudnessMeter meter;
+    meter.prepare (sampleRate);
+    bool equal = true;
+    int resetAt = 0;
+    for (int end = 1000; end <= signal.getNumSamples(); end += 1000)
+    {
+        if (end == 120000)
+        {
+            meter.reset();
+            resetAt = end - 1000;
+        }
+        const float* channels[2] = { signal.getReadPointer (0, end - 1000), signal.getReadPointer (1, end - 1000) };
+        meter.process (channels, 2, 1000);
+        if (meter.integratedLufs() != measurePart (resetAt, end) || meter.integratedLufs() != measurePart (resetAt, end))
+            equal = false;
+    }
+    check (equal, "incremental integrated loudness equals a fresh measurement, before and after a reset");
+}
+
 static std::shared_ptr<LoadedAudio> makeRamp (int length)
 {
     auto audio = std::make_shared<LoadedAudio>();
@@ -220,6 +260,7 @@ int main()
     testLoudness (48000.0);
     testLoudness (44100.0);
     testConcurrentReset();
+    testIncrementalReads();
     testEngine();
     testCapture();
     testHubSession();

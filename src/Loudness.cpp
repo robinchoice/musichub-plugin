@@ -57,7 +57,7 @@ double LoudnessMeter::readConsistent (Read&& read) const
     for (;;)
     {
         const auto before = resets.load (std::memory_order_acquire);
-        const double value = read (hopCount.load (std::memory_order_acquire));
+        const double value = read (before, hopCount.load (std::memory_order_acquire));
         std::atomic_thread_fence (std::memory_order_acquire);
         if (resets.load (std::memory_order_relaxed) == before)
             return value;
@@ -111,48 +111,55 @@ void LoudnessMeter::process (const float* const* channels, int numChannels, int 
 
 double LoudnessMeter::integratedLufs() const
 {
-    return readConsistent ([this] (int count) { return integratedOver (count); });
+    const std::scoped_lock scoped (blocksLock);
+    return readConsistent ([this] (unsigned resetCount, int count) { return integratedOver (resetCount, count); });
 }
 
-double LoudnessMeter::integratedOver (int count) const
+double LoudnessMeter::integratedOver (unsigned resetCount, int count) const
 {
-    if (count < hopsPerBlock)
-        return minusInfinity;
-
-    std::vector<double> blocks;
-    blocks.reserve ((size_t) count);
-
-    double window = 0.0;
-    for (int i = 0; i < count; ++i)
+    // A reset since the last call, or a reader that saw the count of 0 before
+    // the new reset count, starts the blocks again
+    auto& b = blocks;
+    if (b.resets != resetCount || count < b.hops)
     {
-        window += hop (i);
+        b.resets = resetCount;
+        b.hops = 0;
+        b.window = b.sum = 0.0;
+        b.meanSquares.clear();
+        b.loudness.clear();
+    }
+
+    for (int i = b.hops; i < count; ++i)
+    {
+        b.window += hop (i);
         if (i >= hopsPerBlock)
-            window -= hop (i - hopsPerBlock);
+            b.window -= hop (i - hopsPerBlock);
 
         if (i >= hopsPerBlock - 1)
         {
-            const double z = window / hopsPerBlock;
-            if (lufs (z) > -70.0)
-                blocks.push_back (z);
+            const double z = b.window / hopsPerBlock;
+            const double l = lufs (z);
+            if (l > -70.0)
+            {
+                b.meanSquares.push_back (z);
+                b.loudness.push_back (l);
+                b.sum += z;
+            }
         }
     }
+    b.hops = count;
 
-    if (blocks.empty())
+    if (b.meanSquares.empty())
         return minusInfinity;
 
-    double mean = 0.0;
-    for (auto z : blocks)
-        mean += z;
-    mean /= (double) blocks.size();
-
-    const double threshold = lufs (mean) - 10.0;
+    const double threshold = lufs (b.sum / (double) b.meanSquares.size()) - 10.0;
     double gatedSum = 0.0;
     int gatedCount = 0;
-    for (auto z : blocks)
+    for (size_t i = 0; i < b.meanSquares.size(); ++i)
     {
-        if (lufs (z) > threshold)
+        if (b.loudness[i] > threshold)
         {
-            gatedSum += z;
+            gatedSum += b.meanSquares[i];
             ++gatedCount;
         }
     }
@@ -162,7 +169,7 @@ double LoudnessMeter::integratedOver (int count) const
 
 double LoudnessMeter::shortTermLufs() const
 {
-    return readConsistent ([this] (int count)
+    return readConsistent ([this] (unsigned, int count)
     {
         if (count == 0)
             return minusInfinity;
