@@ -71,7 +71,10 @@ void Engine::process (juce::AudioBuffer<float>& buffer, std::optional<int64_t> h
     const int desired = (nonRealtime || ! playing || ! hostPosition.has_value()) ? 0 : active.load();
     if (desired != current)
     {
-        fadeFrom = current;
+        const float remaining = (float) fadeLeft / (float) fadeLength;
+        for (auto& weight : fadeFrom)
+            weight *= remaining;
+        fadeFrom[(size_t) current] += 1.0f - remaining;
         current = desired;
         fadeLeft = fadeLength;
     }
@@ -80,15 +83,25 @@ void Engine::process (juce::AudioBuffer<float>& buffer, std::optional<int64_t> h
     if (current == 0 && fadeLeft == 0)
         return;
 
-    render (current, buffer, toBuffer, hostPosition, numSamples);
-
     if (fadeLeft > 0)
     {
-        render (fadeFrom, buffer, fromBuffer, hostPosition, numSamples);
-
         const int fadeSamples = juce::jmin (fadeLeft, numSamples);
+        fromBuffer.clear (0, fadeSamples);
+        for (int source = 0; source < numSlots; ++source)
+        {
+            const float weight = fadeFrom[(size_t) source];
+            if (source == current || weight <= 0.0f)
+                continue;
+            render (source, buffer, toBuffer, hostPosition, numSamples);
+            for (int ch = 0; ch < numChannels; ++ch)
+                fromBuffer.addFrom (ch, 0, toBuffer, ch, 0, fadeSamples, weight);
+        }
+
+        render (current, buffer, toBuffer, hostPosition, numSamples);
         for (int ch = 0; ch < numChannels; ++ch)
         {
+            if (fadeFrom[(size_t) current] > 0.0f)
+                fromBuffer.addFrom (ch, 0, toBuffer, ch, 0, fadeSamples, fadeFrom[(size_t) current]);
             auto* out = buffer.getWritePointer (ch);
             const auto* from = fromBuffer.getReadPointer (ch);
             const auto* to = toBuffer.getReadPointer (ch);
@@ -105,6 +118,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, std::optional<int64_t> h
     }
     else
     {
+        render (current, buffer, toBuffer, hostPosition, numSamples);
         for (int ch = 0; ch < numChannels; ++ch)
             buffer.copyFrom (ch, 0, toBuffer, ch, 0, numSamples);
     }

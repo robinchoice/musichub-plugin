@@ -137,6 +137,38 @@ static void fillLive (juce::AudioBuffer<float>& buffer, float value)
         juce::FloatVectorOperations::fill (buffer.getWritePointer (ch), value, buffer.getNumSamples());
 }
 
+static void testInterruptedFade()
+{
+    Engine engine;
+    engine.prepare (48000.0, 128);
+    juce::AudioBuffer<float> buffer (2, 128);
+    auto b = makeRamp (1024);
+    fillLive (b->buffer, -0.5f);
+    engine.setSlotAudio (1, b);
+
+    engine.setActiveSlot (1);
+    fillLive (buffer, 0.5f);
+    engine.process (buffer, 0, true, false);
+    const float last = buffer.getSample (0, 127);
+
+    engine.setActiveSlot (2);
+    fillLive (buffer, 0.5f);
+    engine.process (buffer, 128, true, false);
+    const double step = 1.0 / engine.getFadeLength();
+    checkNear (buffer.getSample (0, 0), last - step, 1.0e-6, "A-B-C continues the mix across the block boundary");
+
+    engine.setActiveSlot (0);
+    const double remaining = 1.0 - 128 * step;
+    for (int i = 0; i < 4; ++i)
+    {
+        fillLive (buffer, 0.5f);
+        engine.process (buffer, 256 + i * 128, true, false);
+        if (i == 0)
+            checkNear (buffer.getSample (1, 0), (0.5 - 128 * step) * remaining, 1.0e-6, "return to A keeps its share of the mix");
+    }
+    checkNear (buffer.getSample (1, 127), 0.5, 1.0e-6, "interrupted fade settles on live");
+}
+
 static void testEngine()
 {
     const double sampleRate = 48000.0;
@@ -262,6 +294,7 @@ int main()
     testConcurrentReset();
     testIncrementalReads();
     testEngine();
+    testInterruptedFade();
     testCapture();
     testHubSession();
 

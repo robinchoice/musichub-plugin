@@ -68,7 +68,8 @@ private:
 
     std::atomic<int> active { 0 };
     std::atomic<int> playingSlot { 0 };
-    int current = 0, fadeFrom = 0, fadeLeft = 0;
+    int current = 0, fadeLeft = 0;
+    std::array<float, numSlots> fadeFrom {};
 
     juce::AudioBuffer<float> fromBuffer, toBuffer;
     std::array<juce::LinearSmoothedValue<float>, numSlots> gains;
