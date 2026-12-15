@@ -246,8 +246,8 @@ struct UploadSetup
               if (request == "GET /api/v1/projects")
                   return { 200, projectList };
               if (request == "GET /api/v1/tracks/project/p1")
-                  return { 200, R"({"tracks":[{"id":"t1","name":"Song","versionCount":4}]})" };
-              if (request == "GET /api/v1/versions/track/t1")
+                  return { 200, R"({"tracks":[{"id":"t1","name":"Song","versionCount":4},{"id":"t2","name":"Other","versionCount":0}]})" };
+              if (request == "GET /api/v1/versions/track/t1" || request == "GET /api/v1/versions/track/t2")
                   return { 200, R"({"versions":[]})" };
               if (request == "POST /api/v1/versions/track/t1/upload-url")
                   return { 200, R"({"uploadUrl":")" + uploadUrl + R"(","fileKey":"projects/p1/tracks/t1/versions/v/original/b.flac","versionId":"v"})" };
@@ -261,13 +261,24 @@ struct UploadSetup
         session->selectProject ("p1");
         session->selectTrack ("t1");
 
-        file = dir.directory.getChildFile ("captures").getChildFile ("Bounce.flac");
-        file.getParentDirectory().createDirectory();
-        juce::MemoryBlock data (300000);
+        pumpUntil ([&] { return ! session->getTracks().empty(); });
+        session->setBounceArmed (true);
+    }
+
+    void bounce()
+    {
+        auto& capture = session->getCapture();
+        juce::AudioBuffer<float> block (2, 51200);
         juce::Random random (42);
-        random.fillBitsRandomly (data.getData(), data.getSize());
-        file.replaceWithData (data.getData(), data.getSize());
-        content = data;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int j = 0; j < block.getNumSamples(); ++j)
+                block.setSample (ch, j, random.nextFloat() - 0.5f);
+        capture.setNonRealtime (true);
+        capture.process (block, 2, 48000.0, true);
+        capture.setNonRealtime (false);
+        session->pollBounce();
+        file = session->getUpload().file;
+        check (file.loadFileAsData (content), "the recorded FLAC is readable before upload completes");
     }
 
     bool settled() const { return session->getUpload().status != HubSession::UploadStatus::uploading; }
@@ -284,7 +295,7 @@ void testUploadSucceeds()
     UploadSetup setup;
     auto& session = *setup.session;
     session.bounceLabel = "Mix 3";
-    session.uploadBounce (setup.file, 221.0);
+    setup.bounce();
     check (session.getUpload().status == HubSession::UploadStatus::uploading, "the upload starts");
     pumpUntil ([&] { return setup.settled(); });
 
@@ -325,7 +336,7 @@ void testUploadRejected (int status, const char* body, const juce::String& expec
         return { 0, {} };
     });
     auto& session = *setup.session;
-    session.uploadBounce (setup.file, 10.0);
+    setup.bounce();
     pumpUntil ([&] { return setup.settled(); });
 
     const auto& upload = session.getUpload();
@@ -338,6 +349,29 @@ void testUploadRejected (int status, const char* body, const juce::String& expec
     check (! setup.file.exists() && session.getUpload().status == HubSession::UploadStatus::none, "discarding deletes the capture");
 }
 
+void testUnconfirmedUpload()
+{
+    UploadSetup setup ([] (const juce::String& request, juce::WaitableEvent&) -> FakeHub::Response
+    {
+        if (request == "POST /api/v1/versions/track/t1")
+            return { 201, "{}" };
+        return { 0, {} };
+    });
+    auto& session = *setup.session;
+    setup.bounce();
+    pumpUntil ([&] { return setup.settled(); });
+    check (session.getUpload().status == HubSession::UploadStatus::failed
+           && session.getUpload().error.contains ("Versionsliste") && setup.file.existsAsFile(),
+           "a missing confirmation keeps the FLAC and asks to check the version list");
+    const auto dir = setup.file.getParentDirectory();
+    setup.file.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::days (8));
+    Capture::cleanUp (dir);
+    check (setup.file.existsAsFile(), "another instance cannot expire a failed upload");
+    setup.session.reset();
+    Capture::cleanUp (dir);
+    check (! setup.file.exists(), "closing the instance releases the file for cleanup");
+}
+
 void testUploadRetry()
 {
     std::atomic<int> attempts { 0 };
@@ -348,11 +382,17 @@ void testUploadRetry()
         return { 0, {} };
     });
     auto& session = *setup.session;
-    session.uploadBounce (setup.file, 10.0);
+    session.selectTrack ("t2");
+    setup.bounce();
     pumpUntil ([&] { return setup.settled(); });
-    check (session.getUpload().status == HubSession::UploadStatus::failed && session.getUpload().error == "Interner Fehler",
-           "a failed registration is reported");
+    check (session.getTrackId() == "t2" && session.getUpload().trackId == "t1" && session.getUpload().trackName == "Song",
+           "track selection after arming cannot redirect the bounce or change the displayed target");
+    check (session.getUpload().status == HubSession::UploadStatus::failed
+           && session.getUpload().error.contains ("Versionsliste") && session.getUpload().error.contains ("Interner Fehler"),
+           "a server error during registration also calls for checking the version list");
 
+    session.setBounceArmed (true);
+    check (! session.getCapture().isArmed(), "arming cannot replace a failed upload");
     session.retryUpload();
     pumpUntil ([&] { return setup.settled(); });
     check (session.getUpload().status == HubSession::UploadStatus::done && ! setup.file.exists(), "the retry uploads it");
@@ -369,7 +409,7 @@ void testUploadCancelled()
         return { 200, "" };
     });
     auto& session = *setup.session;
-    session.uploadBounce (setup.file, 10.0);
+    setup.bounce();
     pumpUntil ([&] { return setup.bucket.received.load() >= 1; });
 
     session.discardUpload();
@@ -398,6 +438,7 @@ void testHubSession()
     testUploadRejected (403, R"({"error":"Forbidden"})", "Keine Berechtigung", "403 reports a missing permission");
     testUploadRejected (413, R"({"error":"Speicher voll: 4,9 von 5 GB belegt"})", "Speicher voll: 4,9 von 5 GB belegt",
                         "a full storage reports the hub's text");
+    testUnconfirmedUpload();
     testUploadRetry();
     testUploadCancelled();
 }

@@ -48,7 +48,8 @@ private:
 
     juce::ToggleButton bounceToggle;
     juce::TextEditor bounceLabelEditor;
-    juce::Label bounceStatus;
+    juce::Label bounceTarget, bounceStatus;
+    juce::TooltipWindow tooltip { this };
     juce::TextButton retryButton, discardButton;
 
     // Combo box item order to id

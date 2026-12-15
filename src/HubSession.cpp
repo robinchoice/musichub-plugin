@@ -93,6 +93,7 @@ HubSession::HubSession (juce::String name, juce::String baseUrl, juce::File dire
     for (auto& w : work)
         w.cancelled = std::make_shared<std::atomic<bool>> (false);
 
+    Capture::cleanUp (capture.getDirectory());
     readCredentials();
     if (login == Login::loggedIn)
         refreshProjects();
@@ -625,14 +626,40 @@ void HubSession::setHostSampleRate (double sampleRate)
 
 // Uploading a recorded bounce
 
-void HubSession::uploadBounce (const juce::File& file, double seconds)
+void HubSession::setBounceArmed (bool armed)
 {
-    cancelUpload ({});
+    if (isUploadPending() || armed == capture.isArmed() || (armed && (login != Login::loggedIn || trackId.isEmpty())))
+        return;
+
     upload = {};
-    upload.file = file;
-    upload.seconds = seconds;
-    upload.trackId = trackId;
+    if (armed)
+    {
+        upload.trackId = trackId;
+        upload.trackName = trackId;
+        for (const auto& track : tracks)
+            if (track.id == trackId)
+                upload.trackName = track.name;
+    }
+    capture.setArmed (armed);
+}
+
+void HubSession::pollBounce()
+{
+    capture.finishIfIdle (juce::Time::getMillisecondCounter());
+    const auto recording = capture.takeFinished();
+    if (! recording)
+        return;
+
+    if (recording->error.isNotEmpty())
+    {
+        upload.error = recording->error;
+        return;
+    }
+
+    upload.file = recording->file;
+    upload.seconds = recording->seconds;
     upload.label = std::exchange (bounceLabel, {});
+    Capture::cleanUp (capture.getDirectory());
     startUpload();
 }
 
@@ -649,7 +676,7 @@ void HubSession::discardUpload()
 
     cancelUpload ({});
     if (upload.status != UploadStatus::done)
-        upload.file.deleteFile();
+        capture.discardFile();
     upload = {};
     sendChangeMessage();
 }
@@ -669,16 +696,11 @@ void HubSession::cancelUpload (const juce::String& reason)
 
 void HubSession::startUpload()
 {
-    if (upload.trackId.isEmpty())
-        upload.trackId = trackId;
-
     upload.progress = 0;
     upload.error.clear();
     upload.status = UploadStatus::failed;
     if (login != Login::loggedIn)
         upload.error = "Nicht mit Music Hub verbunden";
-    else if (upload.trackId.isEmpty())
-        upload.error = juce::String::fromUTF8 ("Kein Track gew\xC3\xA4hlt");
     else
         upload.status = UploadStatus::uploading;
     sendChangeMessage();
@@ -751,7 +773,7 @@ void HubSession::startUpload()
                 upload.status = UploadStatus::done;
                 upload.progress = 1.0;
                 upload.versionNumber = versionNumber;
-                upload.file.deleteFile();
+                capture.discardFile();
                 if (upload.trackId == trackId && projectId.isNotEmpty())
                     fetchTracks();   // new version count, then the version list
             }

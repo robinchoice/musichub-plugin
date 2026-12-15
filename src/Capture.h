@@ -25,8 +25,8 @@ public:
 
     const juce::File& getDirectory() const noexcept { return directory; }
 
-    // Any thread. Disarms itself when a capture ends.
-    void setArmed (bool shouldBeArmed) noexcept { armed.store (shouldBeArmed); }
+    // Message thread. Can cancel until takeFinished hands the recording over.
+    void setArmed (bool shouldBeArmed);
     bool isArmed() const noexcept { return armed.load(); }
     bool isRecording() const noexcept { return recording.load(); }
     double getRecordedSeconds() const noexcept { return recordedSeconds.load(); }
@@ -48,8 +48,9 @@ public:
     static constexpr juce::uint32 idleTimeoutMs = 2000;
 
     // Deletes captures older than a week, then the oldest ones beyond 2 GB.
-    // `keep` survives either way.
-    static void cleanUp (const juce::File& directory, const juce::File& keep = {});
+    // Open recordings, including those awaiting retry, survive both limits.
+    static void cleanUp (const juce::File& directory);
+    void discardFile();
 
 private:
     void start (int numChannels, double sampleRate);
@@ -58,7 +59,8 @@ private:
     const juce::File directory;
     juce::CriticalSection lock;
     std::unique_ptr<juce::AudioFormatWriter> writer;
-    juce::File file;
+    struct OpenFile;
+    std::unique_ptr<OpenFile> file;
     juce::int64 samplesWritten = 0;
     double rate = 0;
     bool writeFailed = false;

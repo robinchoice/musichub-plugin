@@ -47,8 +47,8 @@ void testOfflineBounce (int numChannels, double sampleRate)
     check (capture.isRecording(), "an armed offline render records");
     capture.setNonRealtime (false);
 
-    check (! capture.isRecording() && ! capture.isArmed(), "leaving offline mode ends the capture and disarms");
     const auto recording = capture.takeFinished();
+    check (! capture.isRecording() && ! capture.isArmed(), "handoff ends the capture and disarms");
     check (recording.has_value() && recording->error.isEmpty(), "the capture is handed over");
     if (! recording.has_value() || recording->error.isNotEmpty())
         return;
@@ -96,13 +96,29 @@ void testNothingWithoutSwitch()
         capture.process (block, 2, 48000.0, false);
     check (! capture.takeFinished().has_value() && dir.numFiles() == 0, "armed realtime playback writes no file");
     check (capture.isArmed(), "and stays armed for the next offline bounce");
+}
 
-    // Armed only after the host went offline: that render isn't the one meant
-    capture.setNonRealtime (true);
-    capture.setArmed (false);
-    capture.setArmed (true);
-    capture.setNonRealtime (false);
-    check (dir.numFiles() == 0, "switching offline and back without blocks writes nothing");
+// Disarming must work until the processor collects the finished file.
+void testDisarm()
+{
+    CaptureDirectory dir;
+    Capture capture (dir.directory);
+    juce::AudioBuffer<float> block (2, 256);
+    fillBlock (block, 0);
+    for (int stage = 0; stage < 3; ++stage)
+    {
+        capture.setArmed (true);
+        capture.setNonRealtime (true);
+        if (stage >= 1)
+            capture.process (block, 2, 48000.0, true);
+        if (stage == 2)
+            capture.setNonRealtime (false);
+        capture.setArmed (false);
+        capture.process (block, 2, 48000.0, true);
+        capture.setNonRealtime (false);
+        check (! capture.isRecording() && ! capture.takeFinished() && dir.numFiles() == 0,
+               "disarming drops pending, running and finished bounces before handoff");
+    }
 }
 
 // A host that stops rendering but never leaves offline mode
@@ -125,30 +141,32 @@ void testIdleTimeout()
     check (recording.has_value() && recording->file.existsAsFile(), "the timed-out capture is handed over");
 }
 
+// The large files are sparse. Setting their size allocates no audio data.
 void testCleanUp()
 {
     CaptureDirectory dir;
-    dir.directory.createDirectory();
-    const auto old = dir.directory.getChildFile ("old.flac");
-    const auto oldKept = dir.directory.getChildFile ("kept.flac");
-    const auto fresh = dir.directory.getChildFile ("fresh.flac");
-    for (const auto& f : { old, oldKept, fresh })
-        f.replaceWithText ("x");
-    const auto weekAgo = juce::Time::getCurrentTime() - juce::RelativeTime::days (8);
-    old.setLastModificationTime (weekAgo);
-    oldKept.setLastModificationTime (weekAgo);
-
-    Capture::cleanUp (dir.directory, oldKept);
-    check (! old.exists() && oldKept.exists() && fresh.exists(), "captures older than a week are deleted, except the kept one");
-}
-
-// Beyond 2 GB the oldest captures go first, but never the kept one. The files
-// are sparse: truncate() sets their size without writing it.
-void testCleanUpBySize()
-{
-    CaptureDirectory dir;
-    dir.directory.createDirectory();
+    Capture capture (dir.directory);
+    capture.setArmed (true);
+    capture.setNonRealtime (true);
+    juce::AudioBuffer<float> block (2, 256);
+    fillBlock (block, 0);
+    capture.process (block, 2, 48000.0, true);
+    capture.setNonRealtime (false);
+    const auto recording = capture.takeFinished();
+    check (recording && recording->error.isEmpty(), "recorded a file to protect");
+    if (! recording || ! recording->error.isEmpty())
+        return;
     const auto now = juce::Time::getCurrentTime();
+    recording->file.setLastModificationTime (now - juce::RelativeTime::hours (4));
+    const auto old = dir.directory.getChildFile ("old.flac");
+    old.replaceWithText ("x");
+    old.setLastModificationTime (now - juce::RelativeTime::days (8));
+    Capture::cleanUp (dir.directory);
+    check (! old.exists() && recording->file.exists(), "only captures older than a week are deleted under the size limit");
+
+    const auto empty = dir.directory.getChildFile ("starting.flac");
+    empty.create();
+    empty.setLastModificationTime (now - juce::RelativeTime::hours (5));
     std::vector<juce::File> files;
     for (int i = 0; i < 3; ++i)
     {
@@ -162,9 +180,9 @@ void testCleanUpBySize()
         files.push_back (f);
     }
 
-    Capture::cleanUp (dir.directory, files[0]);
-    check (files[0].exists() && ! files[1].exists() && files[2].exists(),
-           "beyond 2 GB the oldest capture is deleted, except the kept one");
+    Capture::cleanUp (dir.directory);
+    check (empty.exists() && recording->file.exists() && ! files[0].exists() && files[1].exists() && files[2].exists(),
+           "beyond 2 GB the oldest closed capture is deleted");
 }
 } // namespace
 
@@ -173,7 +191,7 @@ void testCapture()
     testOfflineBounce (2, 48000.0);
     testOfflineBounce (1, 44100.0);
     testNothingWithoutSwitch();
+    testDisarm();
     testIdleTimeout();
     testCleanUp();
-    testCleanUpBySize();
 }

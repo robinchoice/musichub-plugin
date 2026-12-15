@@ -163,8 +163,7 @@ MusicHubAudioProcessorEditor::MusicHubAudioProcessorEditor (MusicHubAudioProcess
     bounceToggle.setButtonText (de ("N\xC3\xA4" "chsten Bounce hochladen"));
     bounceToggle.onClick = [this]
     {
-        processor.capture.setArmed (bounceToggle.getToggleState());
-        processor.captureError.clear();
+        session.setBounceArmed (bounceToggle.getToggleState());
         updateBounce();
     };
     addAndMakeVisible (bounceToggle);
@@ -174,6 +173,7 @@ MusicHubAudioProcessorEditor::MusicHubAudioProcessorEditor (MusicHubAudioProcess
     bounceLabelEditor.onTextChange = [this] { session.bounceLabel = bounceLabelEditor.getText(); };
     addAndMakeVisible (bounceLabelEditor);
 
+    addAndMakeVisible (bounceTarget);
     bounceStatus.setFont (font (13.0f));
     addAndMakeVisible (bounceStatus);
 
@@ -300,12 +300,15 @@ void MusicHubAudioProcessorEditor::refresh()
 // The bounce row: arming, recording and upload progress
 void MusicHubAudioProcessorEditor::updateBounce()
 {
-    auto& capture = processor.capture;
+    const auto& capture = session.getCapture();
     const auto& upload = session.getUpload();
     const bool armed = capture.isArmed();
     const bool canArm = session.getLogin() == HubSession::Login::loggedIn && session.getTrackId().isNotEmpty()
                         && ! session.isUploadPending();
 
+    bounceTarget.setText (upload.trackName.isEmpty() ? juce::String() : "Ziel: " + upload.trackName,
+                          juce::dontSendNotification);
+    bounceTarget.setTooltip (upload.trackName);
     bounceToggle.setToggleState (armed, juce::dontSendNotification);
     bounceToggle.setEnabled (armed || canArm);
     bounceLabelEditor.setEnabled (armed || canArm);
@@ -316,10 +319,8 @@ void MusicHubAudioProcessorEditor::updateBounce()
     else if (upload.status == HubSession::UploadStatus::uploading)
         text = "Bounce " + duration (upload.seconds) + de (" aufgenommen, lade hoch \xE2\x80\xA6 ")
                + juce::String ((int) (upload.progress * 100.0)) + " %";
-    else if (upload.status == HubSession::UploadStatus::failed)
-        text = "Upload fehlgeschlagen: " + upload.error;
-    else if (processor.captureError.isNotEmpty())
-        text = processor.captureError;
+    else if (upload.error.isNotEmpty())
+        text = upload.error;
     else if (armed)
         text = de ("Wartet auf den n\xC3\xA4" "chsten Offline-Bounce");
     else if (upload.status == HubSession::UploadStatus::done)
@@ -327,6 +328,7 @@ void MusicHubAudioProcessorEditor::updateBounce()
     else if (! canArm && session.getLogin() == HubSession::Login::loggedIn)
         text = de ("Track w\xC3\xA4hlen, um Bounces hochzuladen");
     bounceStatus.setText (text, juce::dontSendNotification);
+    bounceStatus.setTooltip (text);
 
     const bool failed = upload.status == HubSession::UploadStatus::failed;
     if (retryButton.isVisible() != failed)
@@ -428,6 +430,8 @@ void MusicHubAudioProcessorEditor::resized()
     bounceToggle.setBounds (bounce.removeFromLeft (230));
     bounce.removeFromLeft (8);
     bounceLabelEditor.setBounds (bounce.removeFromLeft (260));
+    bounce.removeFromLeft (8);
+    bounceTarget.setBounds (bounce);
     auto statusRow = area.removeFromTop (28);
     if (retryButton.isVisible())
     {

@@ -392,9 +392,15 @@ juce::Result HubClient::createVersion (const juce::String& trackId, const juce::
     body->setProperty ("fileSize", fileSize);
 
     const auto response = request ("POST", "/versions/track/" + juce::URL::addEscapeChars (trackId, true), juce::var (body));
-    if (const auto result = check (response); result.failed())
+    const auto result = check (response);
+    if (response.status >= 400 && response.status < 500)
         return result;
 
-    versionNumberOut = static_cast<int> (response.json["version"].getProperty ("versionNumber", 0));
+    const auto number = response.json["version"].getProperty ("versionNumber", {});
+    if (result.failed() || (! number.isInt() && ! number.isInt64())
+        || (juce::int64) number <= 0 || (juce::int64) number > INT_MAX)
+        return juce::Result::fail (juce::String::fromUTF8 ("Keine Best\xC3\xA4tigung. Bitte zuerst die Versionsliste pr\xC3\xBC" "fen.")
+                                   + (result.failed() ? " " + result.getErrorMessage() : juce::String()));
+    versionNumberOut = static_cast<int> (number);
     return juce::Result::ok();
 }

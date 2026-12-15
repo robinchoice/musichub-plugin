@@ -4,6 +4,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
 
+#include "Capture.h"
 #include "Engine.h"
 #include "HubClient.h"
 
@@ -86,7 +87,7 @@ public:
     {
         UploadStatus status = UploadStatus::none;
         juce::File file;
-        juce::String trackId, label, error;
+        juce::String trackId, trackName, label, error;
         double seconds = 0, progress = 0;
         int versionNumber = 0;
     };
@@ -100,12 +101,11 @@ public:
     // Label for the next uploaded bounce
     juce::String bounceLabel;
 
-    // Uploads to the chosen track with bounceLabel, which it then clears
-    void uploadBounce (const juce::File& file, double seconds);
+    Capture& getCapture() noexcept { return capture; }
+    void setBounceArmed (bool armed);
+    void pollBounce();
     void retryUpload();
     void discardUpload();
-
-    const juce::File& getDataDirectory() const noexcept { return dataDirectory; }
 
     juce::ValueTree toState() const;
     void restoreState (const juce::ValueTree& state);
@@ -161,6 +161,7 @@ private:
     std::array<SlotWork, numVersionSlots> work;
     std::atomic<double> hostSampleRate { 0.0 };
 
+    Capture capture { dataDirectory.getChildFile ("captures") };
     Upload upload;
     int uploadGeneration = 0;
     std::shared_ptr<std::atomic<bool>> uploadCancelled = std::make_shared<std::atomic<bool>> (false);
