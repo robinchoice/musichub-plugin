@@ -160,6 +160,17 @@ MusicHubAudioProcessorEditor::MusicHubAudioProcessorEditor (MusicHubAudioProcess
     audibleLabel.setFont (font (13.0f));
     addAndMakeVisible (audibleLabel);
 
+    syncToggle.setButtonText (de ("Upload \xC3\xBC" "ber Sync-Ordner"));
+    syncToggle.onClick = [this]
+    {
+        session.getCapture().setSyncFolder (syncToggle.getToggleState());
+        processor.updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged (true));
+        updateBounce();
+    };
+    addAndMakeVisible (syncToggle);
+    exportHint.setText ("Bounce im Songordner nach Versionen/ exportieren.", juce::dontSendNotification);
+    addChildComponent (exportHint);
+
     bounceToggle.setButtonText (de ("N\xC3\xA4" "chsten Bounce hochladen"));
     bounceToggle.onClick = [this]
     {
@@ -189,7 +200,7 @@ MusicHubAudioProcessorEditor::MusicHubAudioProcessorEditor (MusicHubAudioProcess
     errorLabel.setColour (juce::Label::textColourId, juce::Colour (0xfffb923c));
     addAndMakeVisible (errorLabel);
 
-    setSize (780, 640);
+    setSize (780, 672);
     session.addChangeListener (this);
     refresh();
     startTimerHz (10);
@@ -302,16 +313,20 @@ void MusicHubAudioProcessorEditor::updateBounce()
 {
     const auto& capture = session.getCapture();
     const auto& upload = session.getUpload();
+    const bool syncEnabled = capture.usesSyncFolder();
+    syncToggle.setToggleState (syncEnabled, juce::dontSendNotification);
+    syncToggle.setEnabled (! capture.isRecording() && upload.status != HubSession::UploadStatus::uploading);
+    exportHint.setVisible (syncEnabled);
     const bool armed = capture.isArmed();
     const bool canArm = session.getLogin() == HubSession::Login::loggedIn && session.getTrackId().isNotEmpty()
                         && ! session.isUploadPending();
 
-    bounceTarget.setText (upload.trackName.isEmpty() ? juce::String() : "Ziel: " + upload.trackName,
-                          juce::dontSendNotification);
-    bounceTarget.setTooltip (upload.trackName);
+    const auto target = armed || upload.status != HubSession::UploadStatus::none ? upload.trackName : juce::String();
+    bounceTarget.setText (target.isEmpty() ? juce::String() : "Ziel: " + target, juce::dontSendNotification);
+    bounceTarget.setTooltip (target);
     bounceToggle.setToggleState (armed, juce::dontSendNotification);
-    bounceToggle.setEnabled (armed || canArm);
-    bounceLabelEditor.setEnabled (armed || canArm);
+    bounceToggle.setEnabled (! syncEnabled && (armed || canArm));
+    bounceLabelEditor.setEnabled (! syncEnabled && (armed || canArm));
 
     juce::String text;
     if (capture.isRecording())
@@ -319,6 +334,10 @@ void MusicHubAudioProcessorEditor::updateBounce()
     else if (upload.status == HubSession::UploadStatus::uploading)
         text = "Bounce " + duration (upload.seconds) + de (" aufgenommen, lade hoch \xE2\x80\xA6 ")
                + juce::String ((int) (upload.progress * 100.0)) + " %";
+    else if (syncEnabled && session.isUploadPending())
+        text = "Aufnahme bleibt erhalten. Zum Hochladen Sync ausschalten.";
+    else if (syncEnabled)
+        text = "Plugin-Aufnahme und Upload im Plugin sind ausgeschaltet.";
     else if (upload.error.isNotEmpty())
         text = upload.error;
     else if (armed)
@@ -331,6 +350,7 @@ void MusicHubAudioProcessorEditor::updateBounce()
     bounceStatus.setTooltip (text);
 
     const bool failed = upload.status == HubSession::UploadStatus::failed;
+    retryButton.setEnabled (! syncEnabled);
     if (retryButton.isVisible() != failed)
     {
         retryButton.setVisible (failed);
@@ -426,6 +446,9 @@ void MusicHubAudioProcessorEditor::resized()
     liveLabel.setBounds (bottom);
     area.removeFromTop (14);
 
+    auto mode = area.removeFromTop (32);
+    syncToggle.setBounds (mode.removeFromLeft (238));
+    exportHint.setBounds (mode);
     auto bounce = area.removeFromTop (28);
     bounceToggle.setBounds (bounce.removeFromLeft (230));
     bounce.removeFromLeft (8);

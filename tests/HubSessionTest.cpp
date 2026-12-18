@@ -290,6 +290,71 @@ struct UploadSetup
     juce::MemoryBlock content;
 };
 
+void testSyncFolder()
+{
+    UploadSetup setup ([] (const juce::String& request, juce::WaitableEvent&) -> FakeHub::Response
+    {
+        if (request == "GET /api/v1/versions/track/t1")
+            return { 200, R"({"versions":[{"id":"v1","versionNumber":1,"originalFileName":"mix.wav"}]})" };
+        return { 0, {} };
+    });
+    auto& session = *setup.session;
+    auto& capture = session.getCapture();
+    capture.setNonRealtime (true);
+    capture.setSyncFolder (true);
+    session.setBounceArmed (true);
+    juce::AudioBuffer<float> block (2, 512);
+    block.clear();
+    capture.process (block, 2, 48000, true);
+    capture.setNonRealtime (false);
+    session.pollBounce();
+    check (! capture.isArmed() && ! capture.getDirectory().exists() && ! session.isUploadPending(),
+           "sync cancels even a pending first block and prevents arming and capture");
+
+    auto saved = juce::ValueTree::fromXml (*session.toState().createXml());
+    saved.setProperty ("slot1", "v1", nullptr);
+    UploadSetup other;
+    auto& restored = *other.session;
+    restored.restoreState (saved);
+    check (restored.getCapture().usesSyncFolder() && ! restored.getCapture().isArmed(),
+           "restoring sync disarms before the next message loop");
+    restored.getCapture().setNonRealtime (true);
+    restored.getCapture().process (block, 2, 48000, true);
+    restored.getCapture().setNonRealtime (false);
+    restored.pollBounce();
+    check (! restored.getCapture().getDirectory().exists() && ! restored.isUploadPending(),
+           "a restored sync project skips the entire offline bounce");
+
+    saved.removeProperty ("syncFolder", nullptr);
+    restored.restoreState (saved);
+    restored.setBounceArmed (true);
+    check (restored.getCapture().isArmed() && capture.usesSyncFolder(), "legacy projects keep independent plugin uploads");
+    session.restoreState (session.toState().setProperty ("slot1", "v1", nullptr));
+    pumpUntil ([&] { return session.getSlot (1).versionId == "v1"; });
+    check (session.getSlot (1).versionId == "v1" && setup.bucket.requests().empty()
+           && setup.hub.count ("POST /api/v1/versions/track/t1/upload-url") == 0,
+           "sync restores comparison versions without requesting an upload");
+}
+
+void testSyncKeepsRecording()
+{
+    UploadSetup setup;
+    auto& session = *setup.session;
+    auto& capture = session.getCapture();
+    juce::AudioBuffer<float> block (2, 512);
+    block.clear();
+    capture.setNonRealtime (true);
+    capture.process (block, 2, 48000, true);
+    capture.setSyncFolder (true);
+    capture.setNonRealtime (false);
+    session.setBounceArmed (false);
+    session.pollBounce();
+    session.retryUpload();
+    check (session.getUpload().status == HubSession::UploadStatus::failed && session.getUpload().file.existsAsFile()
+           && session.getUpload().trackId == "t1" && setup.bucket.requests().empty(),
+           "sync keeps a started recording for manual retry without uploading it");
+}
+
 void testUploadSucceeds()
 {
     UploadSetup setup;
@@ -391,6 +456,11 @@ void testUploadRetry()
            && session.getUpload().error.contains ("Versionsliste") && session.getUpload().error.contains ("Interner Fehler"),
            "a server error during registration also calls for checking the version list");
 
+    session.getCapture().setSyncFolder (true);
+    session.retryUpload();
+    check (setup.settled() && setup.file.existsAsFile() && session.getUpload().trackId == "t1",
+           "sync blocks retry without losing the failed upload or target");
+    session.getCapture().setSyncFolder (false);
     session.setBounceArmed (true);
     check (! session.getCapture().isArmed(), "arming cannot replace a failed upload");
     session.retryUpload();
@@ -434,6 +504,8 @@ void testHubSession()
     testRejectedRequest (401, false, "401 ends the login");
     testRejectedRequest (403, true, "403 with the text unauthorized keeps the login");
     testDestroyWhileRequestHangs();
+    testSyncFolder();
+    testSyncKeepsRecording();
     testUploadSucceeds();
     testUploadRejected (403, R"({"error":"Forbidden"})", "Keine Berechtigung", "403 reports a missing permission");
     testUploadRejected (413, R"({"error":"Speicher voll: 4,9 von 5 GB belegt"})", "Speicher voll: 4,9 von 5 GB belegt",

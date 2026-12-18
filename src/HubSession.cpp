@@ -628,7 +628,8 @@ void HubSession::setHostSampleRate (double sampleRate)
 
 void HubSession::setBounceArmed (bool armed)
 {
-    if (isUploadPending() || armed == capture.isArmed() || (armed && (login != Login::loggedIn || trackId.isEmpty())))
+    if (capture.usesSyncFolder() || isUploadPending() || armed == capture.isArmed()
+        || (armed && (login != Login::loggedIn || trackId.isEmpty())))
         return;
 
     upload = {};
@@ -665,7 +666,7 @@ void HubSession::pollBounce()
 
 void HubSession::retryUpload()
 {
-    if (upload.status == UploadStatus::failed)
+    if (upload.status == UploadStatus::failed && ! capture.usesSyncFolder())
         startUpload();
 }
 
@@ -699,7 +700,9 @@ void HubSession::startUpload()
     upload.progress = 0;
     upload.error.clear();
     upload.status = UploadStatus::failed;
-    if (login != Login::loggedIn)
+    if (capture.usesSyncFolder())
+        upload.error = "Aufnahme wartet auf manuellen Upload.";
+    else if (login != Login::loggedIn)
         upload.error = "Nicht mit Music Hub verbunden";
     else
         upload.status = UploadStatus::uploading;
@@ -787,6 +790,7 @@ void HubSession::startUpload()
 juce::ValueTree HubSession::toState() const
 {
     juce::ValueTree state ("hub");
+    state.setProperty ("syncFolder", capture.usesSyncFolder(), nullptr);
     state.setProperty ("project", projectId, nullptr);
     state.setProperty ("track", trackId, nullptr);
     for (int slot = 1; slot <= numVersionSlots; ++slot)
@@ -801,9 +805,14 @@ juce::ValueTree HubSession::toState() const
 
 void HubSession::restoreState (const juce::ValueTree& state)
 {
-    if (! state.hasType ("hub"))
-        return;
+    // A host can start rendering before the message thread restores the comparison slots.
+    capture.setSyncFolder (state.getProperty ("syncFolder", false));
+    if (state.hasType ("hub"))
+        later ([this, state] { restoreSelection (state); });
+}
 
+void HubSession::restoreSelection (const juce::ValueTree& state)
+{
     projectId = state.getProperty ("project").toString();
     trackId = state.getProperty ("track").toString();
     for (int slot = 1; slot <= numVersionSlots; ++slot)

@@ -46,7 +46,8 @@ private:
     std::unique_ptr<juce::ButtonParameterAttachment> levelMatchAttachment;
     std::array<SlotRow, HubSession::numVersionSlots> slotRows;
 
-    juce::ToggleButton bounceToggle;
+    juce::ToggleButton syncToggle, bounceToggle;
+    juce::Label exportHint;
     juce::TextEditor bounceLabelEditor;
     juce::Label bounceTarget, bounceStatus;
     juce::TooltipWindow tooltip { this };

@@ -58,9 +58,23 @@ Capture::~Capture()
         finish();
 }
 
+void Capture::setSyncFolder (bool enabled)
+{
+    const juce::ScopedLock sl (lock);
+    syncFolder.store (enabled);
+    // Cancel only an unused arm. A started or finished take still belongs to pollBounce.
+    if (enabled && writer == nullptr && ! finished)
+    {
+        pending.store (false);
+        armed.store (false);
+    }
+}
+
 void Capture::setArmed (bool shouldBeArmed)
 {
     const juce::ScopedLock sl (lock);
+    if (usesSyncFolder())
+        return;
     if (! shouldBeArmed && armed.load())
     {
         pending.store (false);

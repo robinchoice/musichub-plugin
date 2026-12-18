@@ -164,12 +164,7 @@ void MusicHubAudioProcessor::setStateInformation (const void* data, int sizeInBy
     state.removeChild (state.getChildWithName ("hub"), nullptr);
     parameters.replaceState (state);
 
-    if (hub.isValid())
-        juce::MessageManager::callAsync ([weak = juce::WeakReference<HubSession> (&session), hub]
-        {
-            if (weak != nullptr)
-                weak->restoreState (hub);
-        });
+    session.restoreState (hub);
 }
 
 juce::AudioProcessorEditor* MusicHubAudioProcessor::createEditor()

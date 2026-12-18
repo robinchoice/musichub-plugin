@@ -25,6 +25,9 @@ public:
 
     const juce::File& getDirectory() const noexcept { return directory; }
 
+    void setSyncFolder (bool enabled);
+    bool usesSyncFolder() const noexcept { return syncFolder.load(); }
+
     // Message thread. Can cancel until takeFinished hands the recording over.
     void setArmed (bool shouldBeArmed);
     bool isArmed() const noexcept { return armed.load(); }
@@ -66,6 +69,7 @@ private:
     bool writeFailed = false;
     std::optional<Recording> finished;
 
+    std::atomic<bool> syncFolder { false };
     std::atomic<bool> armed { false }, pending { false }, recording { false };
     std::atomic<double> recordedSeconds { 0.0 };
     std::atomic<juce::uint32> lastBlockMs { 0 };

@@ -132,6 +132,7 @@ private:
 
     void fetchTracks();
     void fetchVersions();
+    void restoreSelection (const juce::ValueTree& state);
     void applyPendingSlots();
     void decodeSlot (int slotIndex);
     void dropSlotAudio (int slotIndex);
